@@ -1,36 +1,59 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Media Vault (Next.js + Direct-to-S3)
 
-## Getting Started
+Client-side uploader with progress and an optimistic gallery. Files go straight to S3 via presigned URLs; the backend only issues signed URLs and handles list/delete.
 
-First, run the development server:
+## Quick start
 
 ```bash
+npm install
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+# open http://localhost:3000
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+## Environment variables
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+Create `.env.local` (or `.env`) with:
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+```
+AWS_REGION=us-east-1
+AWS_ACCESS_KEY_ID=your-key
+AWS_SECRET_ACCESS_KEY=your-secret
+S3_BUCKET=your-bucket
+S3_PREFIX=media
+```
 
-## Learn More
+Keep real credentials out of git.
 
-To learn more about Next.js, take a look at the following resources:
+## How it works
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+- **Presigned PUT (up to 50MB):** `/api/media/presign` validates type/size, generates a controlled key, returns a one-time PUT URL. The client uploads directly to S3 with `XMLHttpRequest` to get progress events.
+- **Multipart (50MB+):** `/api/media/multipart/start` creates a multipart upload, `/part` signs each part, `/complete` finalizes. The client slices the file into 8MB parts, uploads each via PUT, collects ETags, then completes.
+- **Direct-to-storage safety:** server validates type/size, generates the key under `S3_PREFIX`, uses short-lived signatures, and list/delete are limited to the same prefix. Bucket CORS must allow only required origins/methods.
+- **UX:** drag & drop, previews via `URL.createObjectURL`, live progress, optimistic gallery (local previews merged with S3 data cached by React Query). Videos upload the same way and render with inline video players in the gallery.
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+## S3 CORS example
 
-## Deploy on Vercel
+```
+[
+  {
+    "AllowedOrigins": ["http://localhost:3000", "http://127.0.0.1:3000"],
+    "AllowedMethods": ["GET", "PUT", "HEAD"],
+    "AllowedHeaders": ["*"],
+    "ExposeHeaders": ["ETag"]
+  }
+]
+```
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+## Architecture: PUT vs POST
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Chosen: presigned `PUT` + presigned multipart because the API is simpler, pairs well with XHR progress events, and keeps the backend out of the data path while still enforcing validation and key control. Presigned POST would also work but requires form assembly and is less convenient for streaming progress in this UI.
+
+## Scripts
+
+- `npm run dev` — dev server
+- `npm run build && npm start` — production build + serve
+- `npm run lint` — ESLint
+
+## Large files
+
+Files ≥50MB automatically use multipart: parts upload with byte-accurate progress, then `CompleteMultipartUpload` finalizes. Smaller files use single PUT. Videos follow the same rules and appear in the gallery with inline players.
